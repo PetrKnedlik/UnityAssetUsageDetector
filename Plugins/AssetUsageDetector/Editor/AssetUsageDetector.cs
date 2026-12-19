@@ -8,9 +8,10 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
-#if UNITY_2018_3_OR_NEWER && !UNITY_2021_2_OR_NEWER
-using PrefabStage = UnityEditor.Experimental.SceneManagement.PrefabStage;
-using PrefabStageUtility = UnityEditor.Experimental.SceneManagement.PrefabStageUtility;
+#if UNITY_6000_3_OR_NEWER
+using EntityId = UnityEngine.EntityId;
+#else
+using EntityId = System.Int32;
 #endif
 
 namespace AssetUsageDetectorNamespace
@@ -43,10 +44,7 @@ namespace AssetUsageDetectorNamespace
             public bool dontSearchInSourceAssets = true;
             public bool searchInProjectSettings = true;
 
-            public int searchDepthLimit = 4;
-            public BindingFlags fieldModifiers = BindingFlags.Public | BindingFlags.NonPublic;
-            public BindingFlags propertyModifiers = BindingFlags.Public | BindingFlags.NonPublic;
-            public bool searchNonSerializableVariables = true;
+			public int searchDepthLimit = 32;
 
             public bool searchUnusedMaterialProperties = true;
 
@@ -92,20 +90,13 @@ namespace AssetUsageDetectorNamespace
         private SearchResultGroup currentSearchResultGroup;
 
         // An optimization to search an object only once (key is a hash of the searched object)
-        private readonly Dictionary<string, ReferenceNode> searchedObjects = new Dictionary<
-            string,
-            ReferenceNode
-        >(4096);
-        private readonly Dictionary<int, ReferenceNode> searchedUnityObjects = new Dictionary<
-            int,
-            ReferenceNode
-        >(32768); // Unity objects use their instanceIDs as key which is more performant
+		private readonly Dictionary<string, ReferenceNode> searchedObjects = new Dictionary<string, ReferenceNode>( 4096 );
+        private readonly Dictionary<EntityId, ReferenceNode> searchedUnityObjects = new(32768); // Unity objects use their EntityIds as key
 
         // Stack of SearchObject function parameters to avoid infinite loops (which happens when same object is passed as parameter to function)
         private readonly List<object> callStack = new List<object>(64);
 
         private Object currentSearchedObject;
-        private int currentDepth;
 
         private bool searchingSourceAssets;
         private bool isInPlayMode;
@@ -194,7 +185,6 @@ namespace AssetUsageDetectorNamespace
                 searchResult = new List<SearchResultGroup>(); // Overall search results
 
                 currentSearchedObject = null;
-                currentDepth = 0;
                 searchedObjectsCount = 0;
                 searchStartTime = EditorApplication.timeSinceStartup;
 
@@ -395,7 +385,7 @@ namespace AssetUsageDetectorNamespace
 
                 // Initialize the nodes of searched asset(s)
                 foreach (Object obj in objectsToSearchSet)
-                    searchedUnityObjects.Add(obj.GetInstanceID(), PopReferenceNode(obj));
+                    searchedUnityObjects.Add(obj.GetEntityId(), PopReferenceNode(obj));
 
                 // Progressbar values
                 int searchProgress = 0;
@@ -565,10 +555,6 @@ namespace AssetUsageDetectorNamespace
                     if (currentSearchResultGroup.AnyReferencesFound)
                         searchResult.Add(currentSearchResultGroup);
                 }
-
-                // Search non-serializable variables for references while searching a scene in play mode
-                if (isInPlayMode)
-                    searchSerializableVariablesOnly = false;
 
                 if (scenesToSearch.Count > 0)
                 {
@@ -845,14 +831,8 @@ namespace AssetUsageDetectorNamespace
                             usedObjectPathsSet.Add(assetPath);
                         else
                         {
-                            for (
-                                Transform parent = ((GameObject)obj).transform.parent;
-                                parent != null;
-                                parent = parent.parent
-                            )
-                                usedObjectPathsSet.Add(
-                                    parent.gameObject.GetInstanceID().ToString()
-                                );
+                            for (Transform parent = ((GameObject)obj).transform.parent; parent != null; parent = parent.parent)
+                                usedObjectPathsSet.Add(parent.gameObject.GetEntityId().ToString());
                         }
                     }
                 }
@@ -953,13 +933,13 @@ namespace AssetUsageDetectorNamespace
                     if (!searchedTopmostGameObject)
                     {
                         if (obj is GameObject)
-                            unusedMainObjectNodes[obj.GetInstanceID().ToString()] = node;
+                            unusedMainObjectNodes[obj.GetEntityId().ToString()] = node;
                         else
                             currentSearchResultGroup.AddReference(node);
                     }
                     else // List child GameObject scene objects under their parent GameObject
                     {
-                        string dictionaryKey = searchedTopmostGameObject.GetInstanceID().ToString();
+                        string dictionaryKey = searchedTopmostGameObject.GetEntityId().ToString();
                         List<ReferenceNode> unusedSubObjectNodesAtPath;
                         if (
                             !unusedSubObjectNodes.TryGetValue(
@@ -1270,6 +1250,10 @@ namespace AssetUsageDetectorNamespace
                     return cachedResult;
             }
 
+            // Comply with the recursive search limit
+            if (callStack.Count >= searchParameters.searchDepthLimit)
+                return null;
+
             searchedObjectsCount++;
 
             ReferenceNode result;
@@ -1282,7 +1266,7 @@ namespace AssetUsageDetectorNamespace
                 {
                     if (assetsToSearchSet.Count == 0)
                     {
-                        searchedUnityObjects.Add(unityObject.GetInstanceID(), null);
+                        searchedUnityObjects.Add(unityObject.GetEntityId(), null);
                         return null;
                     }
 
@@ -1292,7 +1276,7 @@ namespace AssetUsageDetectorNamespace
                         || !AssetHasAnyReference(assetPath)
                     )
                     {
-                        searchedUnityObjects.Add(unityObject.GetInstanceID(), null);
+                        searchedUnityObjects.Add(unityObject.GetEntityId(), null);
                         return null;
                     }
                 }
@@ -1351,17 +1335,11 @@ namespace AssetUsageDetectorNamespace
             }
             else
             {
-                // Comply with the recursive search limit
-                if (currentDepth >= searchParameters.searchDepthLimit)
-                    return null;
-
                 callStack.Add(obj);
-                currentDepth++;
 
                 result = PopReferenceNode(obj);
                 SearchVariablesWithReflection(result);
 
-                currentDepth--;
                 callStack.RemoveAt(callStack.Count - 1);
             }
 
@@ -1371,21 +1349,20 @@ namespace AssetUsageDetectorNamespace
                 result = null;
             }
 
-            // Cache the search result if we are skimming through a class (not a struct; i.e. objHash != null)
-            // and if the object is a UnityEngine.Object (if not, cache the result only if we have actually found something
-            // or we are at the root of the search; i.e. currentDepth == 0)
-            if (!(obj is ValueType) && (result != null || unityObject != null || currentDepth == 0))
+            // Cache the search result if we are skimming through a class (not a struct) and if the object is a UnityEngine.Object (if not,
+            // cache the result only if we have actually found something or we are at the root of the search; i.e. callStack.Count == 0)
+            if (obj is not ValueType && (result != null || unityObject != null || callStack.Count == 0))
             {
                 if (!searchingSourceAsset)
                 {
                     if (obj is Object)
-                        searchedUnityObjects.Add(unityObject.GetInstanceID(), result);
+                        searchedUnityObjects.Add(unityObject.GetEntityId(), result);
                     else
                         searchedObjects.Add(GetNodeObjectHash(obj), result);
                 }
                 else if (result != null)
                 {
-                    result.CopyReferencesTo(searchedUnityObjects[unityObject.GetInstanceID()]);
+                    result.CopyReferencesTo(searchedUnityObjects[unityObject.GetEntityId()]);
                     PoolReferenceNode(result);
                 }
             }
@@ -1526,14 +1503,9 @@ namespace AssetUsageDetectorNamespace
         // If object was already searched, return its ReferenceNode
         private bool TryGetReferenceNode(object nodeObject, out ReferenceNode referenceNode)
         {
-            if (nodeObject is Object)
+            if (nodeObject is Object unityObject)
             {
-                if (
-                    searchedUnityObjects.TryGetValue(
-                        ((Object)nodeObject).GetInstanceID(),
-                        out referenceNode
-                    )
-                )
+                if (searchedUnityObjects.TryGetValue(unityObject.GetEntityId(), out referenceNode))
                     return true;
             }
             else if (searchedObjects.TryGetValue(GetNodeObjectHash(nodeObject), out referenceNode))
@@ -1547,9 +1519,9 @@ namespace AssetUsageDetectorNamespace
         private ReferenceNode GetReferenceNode(object nodeObject)
         {
             ReferenceNode result;
-            if (nodeObject is Object)
+            if (nodeObject is Object unityObject)
             {
-                int hash = ((Object)nodeObject).GetInstanceID();
+                EntityId hash = unityObject.GetEntityId();
                 if (!searchedUnityObjects.TryGetValue(hash, out result) || result == null)
                 {
                     result = PopReferenceNode(nodeObject);

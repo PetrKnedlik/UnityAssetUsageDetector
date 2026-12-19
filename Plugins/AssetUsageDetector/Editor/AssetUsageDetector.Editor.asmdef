@@ -2,7 +2,8 @@
     "name": "AssetUsageDetector.Editor",
     "rootNamespace": "",
     "references": [
-        "Unity.Addressables"
+        "Unity.Addressables",
+        "Unity.Addressables.Editor"
     ],
     "includePlatforms": [
         "Editor"
@@ -23,6 +24,11 @@
             "name": "com.unity.visualeffectgraph",
             "expression": "0.0.0",
             "define": "ASSET_USAGE_VFX_GRAPH"
+        },
+        {
+            "name": "com.unity.ugui",
+            "expression": "0.0.0",
+            "define": "ASSET_USAGE_UGUI"
         }
     ],
     "noEngineReferences": false

@@ -12,7 +12,6 @@ namespace AssetUsageDetectorNamespace
     public readonly struct VariableGetterHolder
     {
         public readonly MemberInfo variable;
-        public readonly bool isSerializable;
         private readonly VariableGetVal getter;
 
         public readonly string Name
@@ -24,21 +23,15 @@ namespace AssetUsageDetectorNamespace
             get { return variable is PropertyInfo; }
         }
 
-        public VariableGetterHolder(FieldInfo fieldInfo, VariableGetVal getter, bool isSerializable)
+        public VariableGetterHolder(FieldInfo fieldInfo, VariableGetVal getter)
         {
             this.variable = fieldInfo;
-            this.isSerializable = isSerializable;
             this.getter = getter;
         }
 
-        public VariableGetterHolder(
-            PropertyInfo propertyInfo,
-            VariableGetVal getter,
-            bool isSerializable
-        )
+        public VariableGetterHolder(PropertyInfo propertyInfo, VariableGetVal getter)
         {
             this.variable = propertyInfo;
-            this.isSerializable = isSerializable;
             this.getter = getter;
         }
 
